@@ -15,7 +15,7 @@ from telegram.ext import (
 
 from utils.mongodb import *
 
-from datetime import date
+from datetime import datetime, timedelta, timezone
 
 # Path to folder with images
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -60,7 +60,14 @@ async def command_poketipo(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
 
     # Verificar se usuário já fez poketipo HOJE
-    is_today = user_data["timestamp_poketipo"].date() == date.today()
+    timestamp_poketipo = user_data["timestamp_poketipo"]
+    if timestamp_poketipo.tzinfo is None:
+        timestamp_poketipo = timestamp_poketipo.replace(tzinfo=timezone.utc)
+
+    gmt_minus_3 = timezone(timedelta(hours=-3))
+    is_today = timestamp_poketipo.astimezone(gmt_minus_3).date() == datetime.now(
+        gmt_minus_3
+    ).date()
 
     if not is_today:
         # Gerar tipos e atualizar
