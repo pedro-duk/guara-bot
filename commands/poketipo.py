@@ -81,7 +81,7 @@ async def command_poketipo(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         poketipo_path_1, poketipo_path_2 = poketipos
         user_data["poketipo_path_1"] = poketipo_path_1
         user_data["poketipo_path_2"] = poketipo_path_2
-        user_data["timestamp_poketipo"] = datetime.datetime.now()
+        user_data["timestamp_poketipo"] = datetime.now(timezone.utc)
 
         update_user(user_data)
     else:
