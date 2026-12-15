@@ -1,56 +1,42 @@
+import logging
 import random
-from io import BytesIO
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from classes.user import User
-
-from PIL import Image
-
-# Don't change this - needs to be before telegram calls
-from dotenv import load_dotenv
 
 from telegram import Update
-from telegram.ext import (
-    ContextTypes,
-)
+from telegram.ext import ContextTypes
 
-from utils.mongodb import *
+from utils.mongodb import find_user, update_user
 
-from datetime import datetime, timedelta, timezone
-
-# Path to folder with images
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 IMAGE_FOLDER = PROJECT_ROOT / "assets" / "poketipo-images" / "WEBP"
+VALID_EXTENSION = ".webp"
+POKETIPO_TIMEZONE = timezone(timedelta(hours=-3))
 
-# Supported image extensions
-VALID_EXTENSIONS = ".webp"
 
-
-# Gera os poketipos aleatórios a partir das imagens que já existem na pasta webp
-def generate_poketipos():
-    # Ensure the directory exists
+def generate_poketipos() -> tuple[str, str] | None:
+    """Choose two random image paths relative to the project root."""
     if not IMAGE_FOLDER.is_dir():
-        logging.error("Generate_poketipos: diretório não existe")
+        logging.error("Generate_poketipos: image directory does not exist")
         return None
 
-    # List all files in the folder that match valid image extensions
     images = [
         path
         for path in IMAGE_FOLDER.iterdir()
-        if path.is_file() and path.name.lower().endswith(VALID_EXTENSIONS)
+        if path.is_file() and path.suffix.lower() == VALID_EXTENSION
     ]
-
     if not images:
-        logging.error("Generate_poketipos: Não encontrou imagens")
+        logging.error("Generate_poketipos: no images found")
         return None
 
-    # Pick a random image filename
-    return tuple(
-        image.relative_to(PROJECT_ROOT).as_posix()
-        for image in (random.choice(images), random.choice(images))
+    return (
+        random.choice(images).relative_to(PROJECT_ROOT).as_posix(),
+        random.choice(images).relative_to(PROJECT_ROOT).as_posix(),
     )
 
 
-def _resolve_poketipo_path(stored_path):
+def _resolve_poketipo_path(stored_path: str) -> Path | None:
+    """Resolve a saved image path inside the project, rejecting outside paths."""
     path = Path(stored_path)
     if path.is_absolute():
         try:
@@ -73,8 +59,24 @@ def _resolve_poketipo_path(stored_path):
     return resolved_path
 
 
+def _resolve_existing_poketipos(
+    stored_paths: tuple[str, str],
+) -> tuple[Path, Path] | None:
+    """Return both resolved images only if both files are available."""
+    first_path = _resolve_poketipo_path(stored_paths[0])
+    second_path = _resolve_poketipo_path(stored_paths[1])
+    if (
+        first_path is None
+        or second_path is None
+        or not first_path.is_file()
+        or not second_path.is_file()
+    ):
+        return None
+    return first_path, second_path
+
+
 async def command_poketipo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    # Achar os dados usuário (comando cria novo se não tiver um)
+    """Reuse today's images or generate, save, and send a new pair."""
     user_id = update.message.from_user.id
     user_name = update.message.from_user.name
     user_data = find_user(user_name=user_name, user_id_to_search=user_id)
@@ -85,65 +87,52 @@ async def command_poketipo(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         )
         return
 
-    # Verificar se usuário já fez poketipo HOJE
     timestamp_poketipo = user_data["timestamp_poketipo"]
     if timestamp_poketipo.tzinfo is None:
         timestamp_poketipo = timestamp_poketipo.replace(tzinfo=timezone.utc)
 
-    gmt_minus_3 = timezone(timedelta(hours=-3))
-    is_today = timestamp_poketipo.astimezone(gmt_minus_3).date() == datetime.now(
-        gmt_minus_3
-    ).date()
+    now = datetime.now(POKETIPO_TIMEZONE)
+    is_today = timestamp_poketipo.astimezone(POKETIPO_TIMEZONE).date() == now.date()
+    stored_paths = (
+        user_data["poketipo_path_1"],
+        user_data["poketipo_path_2"],
+    )
+    poketipo_paths = (
+        _resolve_existing_poketipos(stored_paths) if is_today else None
+    )
 
-    if not is_today:
-        # Gerar tipos e atualizar
-        poketipos = generate_poketipos()
-        if not poketipos:
+    if poketipo_paths is not None:
+        relative_paths = tuple(
+            path.relative_to(PROJECT_ROOT).as_posix() for path in poketipo_paths
+        )
+        if relative_paths != stored_paths:
+            user_data["poketipo_path_1"], user_data["poketipo_path_2"] = relative_paths
+            update_user(user_data)
+    else:
+        generated_paths = generate_poketipos()
+        if generated_paths is None:
             await update.message.reply_text(
                 "ERRO: Não foi encontrado imagens (checar logs)."
             )
             return
 
-        user_data["poketipo_path_1"], user_data["poketipo_path_2"] = poketipos
-        user_data["timestamp_poketipo"] = datetime.now(timezone.utc)
-
+        user_data["poketipo_path_1"], user_data["poketipo_path_2"] = generated_paths
+        if not is_today:
+            user_data["timestamp_poketipo"] = datetime.now(timezone.utc)
         update_user(user_data)
-        poketipo_paths = [_resolve_poketipo_path(path) for path in poketipos]
-    else:
-        stored_paths = (
-            user_data["poketipo_path_1"],
-            user_data["poketipo_path_2"],
-        )
-        poketipo_paths = [
-            _resolve_poketipo_path(stored_path) for stored_path in stored_paths
-        ]
 
-        if not all(path is not None and path.is_file() for path in poketipo_paths):
-            poketipos = generate_poketipos()
-            if not poketipos:
-                await update.message.reply_text(
-                    "ERRO: Não foi encontrado imagens (checar logs)."
-                )
-                return
+        poketipo_paths = _resolve_existing_poketipos(generated_paths)
+        if poketipo_paths is None:
+            logging.error("Generated poketipo images could not be resolved")
+            await update.message.reply_text(
+                "ERRO: Não foi possível acessar as imagens (checar logs)."
+            )
+            return
 
-            user_data["poketipo_path_1"], user_data["poketipo_path_2"] = poketipos
-            poketipo_paths = [_resolve_poketipo_path(path) for path in poketipos]
-            update_user(user_data)
-        else:
-            relative_paths = [
-                path.relative_to(PROJECT_ROOT).as_posix() for path in poketipo_paths
-            ]
-            if tuple(relative_paths) != stored_paths:
-                user_data["poketipo_path_1"], user_data["poketipo_path_2"] = (
-                    relative_paths
-                )
-                update_user(user_data)
-
-    # Enviar mensagem inicial
     start_msg_text = (
         "Seus poketipos já foram gerados hoje. Aqui estão eles:"
         if is_today
-        else f"Gerando os poketipos de {update.message.from_user.name}:"
+        else f"Gerando os poketipos de {user_name}:"
     )
     await context.bot.send_message(
         chat_id=update.effective_chat.id,
@@ -152,12 +141,11 @@ async def command_poketipo(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     )
 
     try:
-        # Enviar ambos poketipos
         for image_path in poketipo_paths:
             await context.bot.send_document(
                 chat_id=update.effective_chat.id,
                 document=str(image_path),
                 reply_to_message_id=update.message.id,
             )
-    except Exception as e:
-        await update.message.reply_text(f"Failed to send file. Error: {e}")
+    except Exception as error:
+        await update.message.reply_text(f"Failed to send file. Error: {error}")
