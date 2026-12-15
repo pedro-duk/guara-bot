@@ -1,6 +1,6 @@
 import random
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from classes.user import User
 
 from PIL import Image
@@ -44,7 +44,33 @@ def generate_poketipos():
         return None
 
     # Pick a random image filename
-    return str(random.choice(images)), str(random.choice(images))
+    return tuple(
+        image.relative_to(PROJECT_ROOT).as_posix()
+        for image in (random.choice(images), random.choice(images))
+    )
+
+
+def _resolve_poketipo_path(stored_path):
+    path = Path(stored_path)
+    if path.is_absolute():
+        try:
+            path = path.resolve().relative_to(PROJECT_ROOT)
+        except ValueError:
+            return None
+    else:
+        if PureWindowsPath(stored_path).is_absolute():
+            return None
+        relative_path = PurePosixPath(stored_path.replace("\\", "/"))
+        if relative_path.is_absolute() or ".." in relative_path.parts:
+            return None
+        path = Path(*relative_path.parts)
+
+    resolved_path = (PROJECT_ROOT / path).resolve()
+    try:
+        resolved_path.relative_to(PROJECT_ROOT)
+    except ValueError:
+        return None
+    return resolved_path
 
 
 async def command_poketipo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -78,25 +104,21 @@ async def command_poketipo(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             )
             return
 
-        poketipo_path_1, poketipo_path_2 = poketipos
-        user_data["poketipo_path_1"] = poketipo_path_1
-        user_data["poketipo_path_2"] = poketipo_path_2
+        user_data["poketipo_path_1"], user_data["poketipo_path_2"] = poketipos
         user_data["timestamp_poketipo"] = datetime.now(timezone.utc)
 
         update_user(user_data)
+        poketipo_paths = [_resolve_poketipo_path(path) for path in poketipos]
     else:
-        # Resolve older relative paths against the project, not the process cwd.
-        poketipo_paths = []
-        for stored_path in (
+        stored_paths = (
             user_data["poketipo_path_1"],
             user_data["poketipo_path_2"],
-        ):
-            path = Path(stored_path)
-            if not path.is_absolute():
-                path = PROJECT_ROOT / path
-            poketipo_paths.append(path)
+        )
+        poketipo_paths = [
+            _resolve_poketipo_path(stored_path) for stored_path in stored_paths
+        ]
 
-        if not all(path.is_file() for path in poketipo_paths):
+        if not all(path is not None and path.is_file() for path in poketipo_paths):
             poketipos = generate_poketipos()
             if not poketipos:
                 await update.message.reply_text(
@@ -104,12 +126,18 @@ async def command_poketipo(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 )
                 return
 
-            poketipo_paths = [Path(path) for path in poketipos]
-            user_data["poketipo_path_1"] = str(poketipo_paths[0])
-            user_data["poketipo_path_2"] = str(poketipo_paths[1])
+            user_data["poketipo_path_1"], user_data["poketipo_path_2"] = poketipos
+            poketipo_paths = [_resolve_poketipo_path(path) for path in poketipos]
             update_user(user_data)
-
-        poketipo_path_1, poketipo_path_2 = map(str, poketipo_paths)
+        else:
+            relative_paths = [
+                path.relative_to(PROJECT_ROOT).as_posix() for path in poketipo_paths
+            ]
+            if tuple(relative_paths) != stored_paths:
+                user_data["poketipo_path_1"], user_data["poketipo_path_2"] = (
+                    relative_paths
+                )
+                update_user(user_data)
 
     # Enviar mensagem inicial
     start_msg_text = (
@@ -125,10 +153,10 @@ async def command_poketipo(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     try:
         # Enviar ambos poketipos
-        for image_path in (poketipo_path_1, poketipo_path_2):
+        for image_path in poketipo_paths:
             await context.bot.send_document(
                 chat_id=update.effective_chat.id,
-                document=image_path,
+                document=str(image_path),
                 reply_to_message_id=update.message.id,
             )
     except Exception as e:
